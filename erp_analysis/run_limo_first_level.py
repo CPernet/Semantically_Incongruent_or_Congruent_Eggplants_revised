@@ -1,3 +1,9 @@
+"""First-level mass-univariate ERP regression using LIMO EEG.
+
+Fit linguistic predictors to single-trial EEG amplitudes at each electrode
+and timepoint using weighted least squares by default.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -22,9 +28,7 @@ except ImportError as exc:
     ) from exc
 
 
-# ---------------------------------------------------------------------
 # Metadata columns excluded from continuous predictor selection.
-# ---------------------------------------------------------------------
 
 DEFAULT_EXCLUDE_COLUMNS = {
     "subject",
@@ -86,14 +90,7 @@ DESIGN_FILENAME_RE = re.compile(
 )
 
 
-# ---------------------------------------------------------------------
-# Predictor set defined in the preprocessing and predictor-diagnostics
-# workflow.
-#
-# target_n_syllables is retained here because it is part of the defined
-# diagnostic predictor set. It is skipped automatically when absent from
-# a design matrix.
-# ---------------------------------------------------------------------
+# Continuous predictor columns.
 
 DIAGNOSTIC_PREDICTORS = [
     "human_cp",
@@ -111,10 +108,6 @@ DIAGNOSTIC_PREDICTORS = [
     "target_arousal",
 ]
 
-
-# =====================================================================
-# MATLAB helper: first-level LIMO analysis
-# =====================================================================
 
 MATLAB_FIRST_LEVEL = r"""
 function run_limo_first_level(input_file, output_dir, limo_tools_dir, chanlocs_json, source_file, source_dir, method)
@@ -210,114 +203,13 @@ function run_limo_first_level(input_file, output_dir, limo_tools_dir, chanlocs_j
 
     save(fullfile(output_dir, 'LIMO.mat'), 'LIMO', '-v7.3');
 
-    % Official LIMO first-level mass-univariate analysis.
     limo_eeg(4, fullfile(output_dir, 'LIMO.mat'));
 
 end
 """
 
 
-# =====================================================================
-# MATLAB helper: build expected channel layout for group inference
-# =====================================================================
-
-MATLAB_EXPECTED_CHANLOCS = r"""
-function build_limo_expected_chanlocs(limo_file, output_file, limo_tools_dir, neighbour_distance)
-
-    addpath(genpath(limo_tools_dir));
-
-    S = load(limo_file);
-    LIMO = S.LIMO;
-
-    expected_chanlocs = LIMO.data.chanlocs;
-
-    EEG = struct();
-
-    EEG.chanlocs = expected_chanlocs;
-    EEG.nbchan = numel(expected_chanlocs);
-    EEG.trials = 1;
-    EEG.pnts = 1;
-    EEG.srate = LIMO.data.sampling_rate;
-    EEG.xmin = 0;
-    EEG.xmax = 0;
-    EEG.data = zeros(EEG.nbchan, 1, 1);
-
-    [~, channeighbstructmat] = ...
-        limo_get_channeighbstructmat(EEG, neighbour_distance);
-
-    if isempty(channeighbstructmat) || ...
-            sum(channeighbstructmat(:)) == 0
-
-        error( ...
-            ['LIMO neighbouring matrix is empty. ' ...
-             'Check neighbour distance and channel coordinates.']);
-    end
-
-    save( ...
-        output_file, ...
-        'expected_chanlocs', ...
-        'channeighbstructmat', ...
-        '-v7.3');
-
-end
-"""
-
-
-# =====================================================================
-# MATLAB helper: second-level group analysis
-# =====================================================================
-
-MATLAB_SECOND_LEVEL = r"""
-function run_limo_group_level(beta_list_file, expected_chanlocs_file, beta_index, output_dir, limo_tools_dir, nboot, tfce)
-
-    addpath(genpath(limo_tools_dir));
-
-    if ~exist(output_dir, 'dir')
-        mkdir(output_dir);
-    end
-
-    lines = readlines(beta_list_file);
-
-    lines = strip(lines);
-
-    lines(lines == "") = [];
-
-    beta_files = cellstr(lines);
-
-    if numel(beta_files) < 2
-        error( ...
-            ['At least two subject beta files are required ' ...
-             'for a one-sample second-level t-test.']);
-    end
-
-    old_dir = pwd;
-
-    cleanupObj = onCleanup(@() cd(old_dir));
-
-    cd(output_dir);
-
-    limo_random_select( ...
-        'one sample t-test', ...
-        expected_chanlocs_file, ...
-        'LIMOfiles', beta_files, ...
-        'analysis_type', 'Full scalp analysis', ...
-        'parameters', {double(beta_index)}, ...
-        'type', 'Channels', ...
-        'nboot', double(nboot), ...
-        'tfce', double(tfce), ...
-        'skip design check', 'Yes');
-
-end
-"""
-
-
-# =====================================================================
-# General helpers
-# =====================================================================
-
 def matlab_quote(value: str | Path) -> str:
-    """Return a MATLAB single-quoted string literal."""
-
     text = str(value).replace("'", "''")
 
     return f"'{text}'"
@@ -349,10 +241,6 @@ def parse_csv_arg(value: str | None) -> list[str] | None:
 
     return list(dict.fromkeys(output)) or None
 
-
-# =====================================================================
-# Design-matrix handling
-# =====================================================================
 
 def load_design_matrix(path: Path) -> pd.DataFrame:
 
@@ -504,8 +392,7 @@ def choose_predictors(
         if missing_predictors:
 
             print(
-                "Diagnostic predictors absent from this design matrix "
-                "and skipped: "
+                "Predictor columns absent from the design matrix: "
                 + ", ".join(missing_predictors)
             )
 
@@ -572,10 +459,6 @@ def choose_predictors(
 
     return selected
 
-
-# =====================================================================
-# ERP file resolution
-# =====================================================================
 
 def resolve_erp_path(
     design: pd.DataFrame,
@@ -650,10 +533,6 @@ def resolve_erp_path(
 
     return matches[0].resolve()
 
-
-# =====================================================================
-# MATLAB HDF5 decoding
-# =====================================================================
 
 def decode_matlab_string(
     h5: h5py.File,
@@ -918,7 +797,7 @@ def _read_chanloc_field(
         dataset
     )
 
-    # MATLAB cell/reference field.
+
     if raw.dtype.kind == "O":
 
         values: list[Any] = []
@@ -1076,7 +955,7 @@ def read_chanlocs(
         for label in labels
     ]
 
-    # Preserve scalar/per-channel spatial and metadata fields.
+
     for field, obj in group.items():
 
         if (
@@ -1157,10 +1036,6 @@ def read_condition_eventurevent(
         int
     )
 
-
-# =====================================================================
-# ERP loading
-# =====================================================================
 
 def load_erp_mat(
     mat_path: Path,
@@ -1325,14 +1200,7 @@ def load_erp_mat(
                     "channel labels differ across conditions."
                 )
 
-            # Convert:
-            #
-            # trials x time x channels
-            #
-            # to:
-            #
-            # trials x channels x time
-            #
+            # Reorder axes from trials x time x channels to trials x channels x time.
             condition_data.append(
                 np.transpose(
                     raw,
@@ -1427,10 +1295,6 @@ def load_erp_mat(
     }
 
 
-# =====================================================================
-# Trial alignment
-# =====================================================================
-
 def validate_alignment(
     design: pd.DataFrame,
     erp: dict[str, Any],
@@ -1483,10 +1347,6 @@ def validate_alignment(
             f"Examples: {examples}"
         )
 
-
-# =====================================================================
-# Model preparation
-# =====================================================================
 
 def prepare_model_input(
     design: pd.DataFrame,
@@ -1546,8 +1406,7 @@ def prepare_model_input(
             "infinite values."
         )
 
-    # LIMO adds the constant itself.
-    # Test rank after including the implied intercept.
+
     rank_check = np.column_stack(
         [
             continuous,
@@ -1594,10 +1453,7 @@ def prepare_model_input(
         dtype=float,
     )[valid, :, :]
 
-    # LIMO expects:
-    #
-    # channels x frames x trials
-    #
+    # LIMO input layout: channels x timepoints x trials.
     y = np.transpose(
         data,
         (1, 2, 0),
@@ -1610,10 +1466,6 @@ def prepare_model_input(
         n_removed,
     )
 
-
-# =====================================================================
-# Design-file discovery
-# =====================================================================
 
 def discover_design_files(
     design_dir: Path,
@@ -1672,10 +1524,6 @@ def discover_design_files(
     return files
 
 
-# =====================================================================
-# MATLAB helper creation
-# =====================================================================
-
 def write_matlab_helpers(
     helper_dir: Path,
 ) -> None:
@@ -1693,26 +1541,6 @@ def write_matlab_helpers(
         encoding="utf-8",
     )
 
-    (
-        helper_dir
-        / "build_limo_expected_chanlocs.m"
-    ).write_text(
-        MATLAB_EXPECTED_CHANLOCS,
-        encoding="utf-8",
-    )
-
-    (
-        helper_dir
-        / "run_limo_group_level.m"
-    ).write_text(
-        MATLAB_SECOND_LEVEL,
-        encoding="utf-8",
-    )
-
-
-# =====================================================================
-# MATLAB execution
-# =====================================================================
 
 def resolve_matlab_executable(
     command: str,
@@ -1769,20 +1597,6 @@ def run_matlab(
     )
 
 
-def safe_name(
-    value: str,
-) -> str:
-
-    return (
-        re.sub(
-            r"[^A-Za-z0-9_.-]+",
-            "_",
-            value,
-        ).strip("_")
-        or "value"
-    )
-
-
 def locate_betas_file(
     model_dir: Path,
 ) -> Path:
@@ -1805,10 +1619,6 @@ def locate_betas_file(
         0
     ].resolve()
 
-
-# =====================================================================
-# Output manifests
-# =====================================================================
 
 def write_manifest(
     model_dir: Path,
@@ -1901,10 +1711,6 @@ def write_manifest(
         encoding="utf-8",
     )
 
-
-# =====================================================================
-# First-level LIMO analysis
-# =====================================================================
 
 def first_level(
     args: argparse.Namespace,
@@ -2178,363 +1984,12 @@ def first_level(
     return records
 
 
-# =====================================================================
-# Load previously completed first-level results
-# =====================================================================
-
-def load_existing_first_level(
-    output_dir: Path,
-) -> list[dict[str, Any]]:
-
-    records: list[
-        dict[str, Any]
-    ] = []
-
-    for manifest_path in sorted(
-        output_dir.glob(
-            "sub-*/*/model_manifest.json"
-        )
-    ):
-
-        model_dir = (
-            manifest_path.parent
-        )
-
-        metadata = json.loads(
-            manifest_path.read_text(
-                encoding="utf-8"
-            )
-        )
-
-        beta_manifest = pd.read_csv(
-            model_dir
-            / "beta_manifest.tsv",
-            sep="\t",
-        )
-
-        predictors = (
-            beta_manifest.loc[
-                beta_manifest[
-                    "term_type"
-                ].eq(
-                    "continuous"
-                ),
-                "term",
-            ]
-            .astype(str)
-            .tolist()
-        )
-
-        limo_file = (
-            model_dir
-            / "LIMO.mat"
-        )
-
-        if not limo_file.exists():
-            continue
-
-        records.append(
-            {
-                "subject": (
-                    model_dir.parent.name
-                ),
-                "analysis": (
-                    model_dir.name
-                ),
-                "model_dir": (
-                    model_dir
-                ),
-                "limo_file": (
-                    limo_file.resolve()
-                ),
-                "betas_file": (
-                    locate_betas_file(
-                        model_dir
-                    )
-                ),
-                "predictors": (
-                    predictors
-                ),
-                "channel_names": metadata.get(
-                    "channel_names",
-                    [],
-                ),
-                "chanlocs": [],
-            }
-        )
-
-    if not records:
-
-        raise FileNotFoundError(
-            f"No completed first-level "
-            f"model manifests found under "
-            f"{output_dir}."
-        )
-
-    return records
-
-
-# =====================================================================
-# Second-level group analysis
-# =====================================================================
-
-def second_level(
-    args: argparse.Namespace,
-    matlab: str,
-    helper_dir: Path,
-    records: list[dict[str, Any]],
-) -> None:
-
-    if (
-        args.neighbour_distance
-        is None
-    ):
-
-        raise ValueError(
-            "--run-second-level requires "
-            "--neighbour-distance. "
-            "LIMO uses this montage-specific "
-            "threshold to construct the "
-            "full-scalp neighbouring-channel matrix."
-        )
-
-    grouped: dict[
-        str,
-        list[dict[str, Any]],
-    ] = {}
-
-    for record in records:
-
-        grouped.setdefault(
-            record[
-                "analysis"
-            ],
-            [],
-        ).append(
-            record
-        )
-
-    for analysis, group in sorted(
-        grouped.items()
-    ):
-
-        group = sorted(
-            group,
-            key=lambda record: record[
-                "subject"
-            ],
-        )
-
-        print(
-            f"\nSecond level: "
-            f"{analysis} "
-            f"({len(group)} subjects)"
-        )
-
-        reference_predictors = (
-            group[0][
-                "predictors"
-            ]
-        )
-
-        for record in group[1:]:
-
-            if (
-                record[
-                    "predictors"
-                ]
-                != reference_predictors
-            ):
-
-                raise ValueError(
-                    "Predictor order differs "
-                    f"within analysis {analysis}: "
-                    f"{group[0]['subject']}="
-                    f"{reference_predictors}, "
-                    f"{record['subject']}="
-                    f"{record['predictors']}"
-                )
-
-        reference_channels = (
-            group[0].get(
-                "channel_names",
-                [],
-            )
-        )
-
-        for record in group[1:]:
-
-            if (
-                record.get(
-                    "channel_names",
-                    [],
-                )
-                != reference_channels
-            ):
-
-                raise ValueError(
-                    "Channel labels differ "
-                    f"across subjects in "
-                    f"{analysis}. "
-                    "A single expected scalp "
-                    "layout cannot be constructed "
-                    "safely."
-                )
-
-        expected_dir = (
-            args.output_dir
-            / "group"
-            / analysis
-        )
-
-        expected_dir.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        expected_file = (
-            expected_dir
-            / "expected_chanlocs.mat"
-        )
-
-        if (
-            not expected_file.exists()
-            or args.overwrite_expected_chanlocs
-        ):
-
-            command = (
-                f"addpath("
-                f"{matlab_quote(helper_dir)}"
-                f"); "
-                f"build_limo_expected_chanlocs("
-                f"{matlab_quote(group[0]['limo_file'])},"
-                f"{matlab_quote(expected_file)},"
-                f"{matlab_quote(args.limo_tools)},"
-                f"{float(args.neighbour_distance):.17g}"
-                f");"
-            )
-
-            run_matlab(
-                matlab,
-                command,
-            )
-
-        for beta_index, predictor in enumerate(
-            reference_predictors,
-            start=1,
-        ):
-
-            predictor_dir = (
-                expected_dir
-                / safe_name(
-                    predictor
-                )
-            )
-
-            predictor_dir.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-            beta_list = (
-                predictor_dir
-                / "subject_beta_files.txt"
-            )
-
-            beta_list.write_text(
-                "\n".join(
-                    str(
-                        record[
-                            "betas_file"
-                        ]
-                    )
-                    for record in group
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            command = (
-                f"addpath("
-                f"{matlab_quote(helper_dir)}"
-                f"); "
-                f"run_limo_group_level("
-                f"{matlab_quote(beta_list)},"
-                f"{matlab_quote(expected_file)},"
-                f"{beta_index},"
-                f"{matlab_quote(predictor_dir)},"
-                f"{matlab_quote(args.limo_tools)},"
-                f"{int(args.nboot)},"
-                f"{1 if args.tfce else 0}"
-                f");"
-            )
-
-            print(
-                f"  predictor "
-                f"{beta_index}: "
-                f"{predictor}"
-            )
-
-            run_matlab(
-                matlab,
-                command,
-            )
-
-            group_metadata = {
-                "analysis": analysis,
-                "predictor": predictor,
-                "beta_index": beta_index,
-                "subjects": [
-                    record[
-                        "subject"
-                    ]
-                    for record in group
-                ],
-                "n_subjects": len(
-                    group
-                ),
-                "test": (
-                    "LIMO one sample t-test"
-                ),
-                "nboot": int(
-                    args.nboot
-                ),
-                "tfce": bool(
-                    args.tfce
-                ),
-                "neighbour_distance": float(
-                    args.neighbour_distance
-                ),
-                "expected_chanlocs": str(
-                    expected_file.resolve()
-                ),
-            }
-
-            (
-                predictor_dir
-                / "group_manifest.json"
-            ).write_text(
-                json.dumps(
-                    group_metadata,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-
-
-# =====================================================================
-# Command-line interface
-# =====================================================================
-
 def build_arg_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         description=(
             "Run the official LIMO EEG toolbox on "
-            "ERP MATLAB files using existing "
-            "subject-specific design matrices, "
-            "with optional cross-subject "
-            "second-level inference."
+            "ERP MATLAB files and subject-specific design matrices."
         )
     )
 
@@ -2582,8 +2037,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "limo_results"
         ),
         help=(
-            "Output directory for first- "
-            "and second-level LIMO results."
+            "Output directory for first-level LIMO results."
         ),
     )
 
@@ -2616,9 +2070,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Comma-separated predictor columns. "
-            "When omitted, the predefined diagnostic "
-            "predictor set is used, restricted to "
-            "columns present in each design matrix."
+            "Defaults to the predictor columns available in each design matrix."
         ),
     )
 
@@ -2642,58 +2094,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument(
-        "--run-second-level",
-        action="store_true",
-        help=(
-            "After first-level models, "
-            "run LIMO full-scalp one-sample "
-            "group tests for every predictor."
-        ),
-    )
-
-    parser.add_argument(
-        "--second-level-only",
-        action="store_true",
-        help=(
-            "Use already completed first-level "
-            "outputs in --output-dir and run "
-            "only second-level group analyses."
-        ),
-    )
-
-    parser.add_argument(
-        "--neighbour-distance",
-        type=float,
-        default=None,
-        help=(
-            "Montage-specific LIMO neighbour-distance "
-            "threshold for full-scalp group inference. "
-            "Required with --run-second-level or "
-            "--second-level-only."
-        ),
-    )
-
-    parser.add_argument(
-        "--nboot",
-        type=int,
-        default=1000,
-        help=(
-            "Number of LIMO second-level "
-            "bootstrap samples. "
-            "Default: 1000."
-        ),
-    )
-
-    parser.add_argument(
-        "--tfce",
-        action="store_true",
-        help=(
-            "Request LIMO TFCE "
-            "at second level."
-        ),
-    )
-
-    parser.add_argument(
         "--keep-work",
         action="store_true",
         help=(
@@ -2702,21 +2102,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    parser.add_argument(
-        "--overwrite-expected-chanlocs",
-        action="store_true",
-        help=(
-            "Rebuild expected_chanlocs.mat "
-            "even if it already exists."
-        ),
-    )
-
     return parser
 
-
-# =====================================================================
-# Main
-# =====================================================================
 
 def main() -> None:
 
@@ -2761,7 +2148,6 @@ def main() -> None:
         "limo_design_matrix.m",
         "limo_eeg.m",
         "limo_glm.m",
-        "limo_random_select.m",
     ]
 
     for required in required_limo_files:
@@ -2778,31 +2164,11 @@ def main() -> None:
                 f"{required_path}"
             )
 
-    if (
-        not args.second_level_only
-        and not args.design_dir.is_dir()
-    ):
+    if not args.design_dir.is_dir():
 
         raise FileNotFoundError(
             "Design-matrix directory "
             f"not found: {args.design_dir}"
-        )
-
-    if args.nboot < 0:
-
-        raise ValueError(
-            "--nboot must be >= 0."
-        )
-
-    if (
-        args.neighbour_distance
-        is not None
-        and args.neighbour_distance <= 0
-    ):
-
-        raise ValueError(
-            "--neighbour-distance "
-            "must be > 0."
         )
 
     matlab = (
@@ -2825,36 +2191,14 @@ def main() -> None:
         helper_dir
     )
 
-    if args.second_level_only:
-
-        records = (
-            load_existing_first_level(
-                args.output_dir
-            )
-        )
-
-    else:
-
-        records = first_level(
-            args,
-            matlab,
-            helper_dir,
-        )
-
-    if (
-        args.run_second_level
-        or args.second_level_only
-    ):
-
-        second_level(
-            args,
-            matlab,
-            helper_dir,
-            records,
-        )
+    first_level(
+        args,
+        matlab,
+        helper_dir,
+    )
 
     print(
-        "\nLIMO pipeline complete."
+        "\nLIMO first-level pipeline complete."
     )
 
     print(
